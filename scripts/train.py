@@ -93,6 +93,7 @@ def main():
     print("开始训练...")
     total_token_num = 0
     loop_start_time = time.time()
+    train_start_time = loop_start_time
     for step in range(config.max_steps):
 
         # ===================== 获取训练批次 =====================
@@ -117,6 +118,7 @@ def main():
         batch_weights = sum(sum(item.loss_fn_inputs["weights"].data) for item in batch)
         train_epoch = step * config.batch_size / len(train_dataset)
         total_token_num += batch_token_num
+        estimate_time = (time.time() - train_start_time) / (step + 1) * (config.max_steps - step - 1)
 
         swanlab.log(
             {
@@ -131,7 +133,7 @@ def main():
             step=step,
         )
         print(
-            f"Step {step}: Loss={fwd_bwd_result.metrics['loss_sum']/batch_weights:.4f}, LR={current_lr:.4e}, Epoch={train_epoch:.4f}, Loop Time={time.time() - loop_start_time:.4f}"
+            f"Step {step}: Loss={fwd_bwd_result.metrics['loss_sum']/batch_weights:.4f}, LR={current_lr:.4e}, Epoch={train_epoch:.4f}, Loop Time={time.time() - loop_start_time:.4f}, Estimate Time={estimate_time:.4f}"
         )
         loop_start_time = time.time()
         # ===================== 保存模型 =====================
