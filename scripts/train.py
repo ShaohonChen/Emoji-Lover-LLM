@@ -6,7 +6,6 @@ import argparse
 import time
 
 import datasets
-import numpy as np
 import swanlab
 import pytrio
 
@@ -61,8 +60,8 @@ def process_example(example, tokenizer):
     return pytrio.Datum(
         model_input=pytrio.ModelInput.from_ints(tokens=input_tokens),
         loss_fn_inputs={
-            "weights": np.asarray(weights, dtype=np.float32),
-            "target_tokens": np.asarray(target_tokens, dtype=np.int32),
+            "weights": weights,
+            "target_tokens": target_tokens,
         },
     )
 
