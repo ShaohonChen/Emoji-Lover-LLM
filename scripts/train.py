@@ -59,7 +59,7 @@ def render_chat(tokenizer, messages, add_generation_prompt: bool):
 
 
 def process_example(example: dict, tokenizer) -> pytrio.Datum:
-    """Turn one row into a PyTRIO Datum, with loss only on the assistant turn."""
+    """Turn one row into a PyTRIO Datum, with loss only on the final answer."""
     messages = [dict(message) for message in example["messages"]]
     messages[-1]["reasoning_content"] = example["reasoning_content"]
 
@@ -68,8 +68,14 @@ def process_example(example: dict, tokenizer) -> pytrio.Datum:
     if full_ids[:len(prompt_ids)] != prompt_ids:
         raise ValueError("prompt is not a prefix of the full conversation")
 
-    # 0 for the prompt; 1 for reasoning, the emoji answer, and <|im_end|>.
-    weights = [0] * len(prompt_ids) + [1] * (len(full_ids) - len(prompt_ids))
+    # Qwen4 writes reasoning inside <think>...</think>. Supervise only the
+    # final answer after </think> (including the closing <|im_end|>).
+    think_end = tokenizer.encode("</think>", allow_special_tokens=True)
+    if len(think_end) != 1:
+        raise ValueError("Qwen4 tokenizer should encode </think> as one token")
+    think_end_pos = len(full_ids) - 1 - full_ids[::-1].index(think_end[0])
+    answer_start = think_end_pos + 1
+    weights = [0] * answer_start + [1] * (len(full_ids) - answer_start)
 
     return pytrio.Datum(
         model_input=pytrio.ModelInput.from_ints(tokens=full_ids[:-1]),

@@ -74,7 +74,7 @@ ds = load_dataset("ShaohonChen/Qwen4-Emoji-Lover-500", "sft_emoji", split="train
 
 - 读取 Hugging Face 上的 `sft_emoji` config；
 - 用 Qwen4 原生 tokenizer 渲染对话，把单独的 `reasoning_content` 放入 assistant 的 `<think>...</think>` 块；
-- 固定 `reasoning_effort="high"`，prompt loss 权重为 0，assistant turn（含 reasoning 和 Emoji 回答）的 loss 权重为 1；
+- 固定 `reasoning_effort="high"`；reasoning 只作为上下文，loss 权重为 0，只对 `</think>` 之后的最终回答和 `<|im_end|>` 计算 loss；
 - 使用 LoRA rank 32、seed 42、peak learning rate 1e-4 和 cosine decay；
 - 跳过 2 条超过 28,000 tokens 的超长样本后，把 498 条数据均衡分配到 48 个 batch，每个 batch 的 token 数都控制在 40,960 的预算内（实际为 40,018–40,348 tokens）；
 - 默认训练 48 步（1 个 epoch），最后保存推理用 sampler 权重；

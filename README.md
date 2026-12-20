@@ -74,7 +74,7 @@ The dataset is licensed under ODC-BY 1.0; see [NOTICE.md](NOTICE.md) for sources
 
 - Loads the `sft_emoji` config from Hugging Face;
 - Uses Qwen4's native tokenizer and puts the separate `reasoning_content` inside the assistant's `<think>...</think>` block;
-- Uses `reasoning_effort="high"`, with loss weight 0 on the prompt and 1 on the assistant turn (including reasoning and the emoji answer);
+- Uses `reasoning_effort="high"`; reasoning is included as context but has loss weight 0. The loss is computed only on the final answer after `</think>` and `<|im_end|>`;
 - Uses LoRA rank 32, seed 42, peak learning rate 1e-4, and cosine decay;
 - Skips 2 examples above 28,000 tokens, leaving 498 training examples, and balances them across 48 batches under a 40,960-token budget (each batch gets 40,018–40,348 tokens);
 - Runs 48 steps by default (one epoch) and saves the final inference sampler weights;

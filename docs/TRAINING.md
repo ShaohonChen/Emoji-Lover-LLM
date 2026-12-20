@@ -3,9 +3,12 @@
 This page records the experiment behind the code in [`scripts/train.py`](../scripts/train.py).
 
 > The recorded run used an earlier batching rule with a 16-example cap (65
-> batches). The current script balances the 498 examples into 48 nearly full
-> batches under the same 40,960-token budget (40,018–40,348 tokens per batch)
-> and defaults to 48 steps. The results below are from the recorded run.
+> batches) and supervised the full assistant turn, followed by an exploratory
+> answer-only continuation. The current script balances the 498 examples into
+> 48 nearly full batches under the same 40,960-token budget (40,018–40,348
+> tokens per batch), defaults to 48 steps, and supervises only the final answer
+> after `</think>` (reasoning has loss weight 0). The results below are from
+> the recorded run.
 
 ## Data
 
@@ -24,9 +27,10 @@ This page records the experiment behind the code in [`scripts/train.py`](../scri
 - One pass: 65 steps over 498 examples
 
 The script puts the separate `reasoning_content` into the assistant message.
-Qwen4 renders it inside `<think>...</think>`. We mask the prompt with weight 0
-and supervise the assistant turn: reasoning, `</think>`, the emoji answer, and
-`<|im_end|>`.
+Qwen4 renders it inside `<think>...</think>`. In the current simplified script,
+reasoning is context only: weight is 0 through `</think>`, and 1 only for the
+final answer and `<|im_end|>`. The recorded run initially supervised the full
+assistant turn; a later answer-only continuation was its final training stage.
 
 Earlier experiments changed a few details from the previous Qwen3.8-27B setup:
 
