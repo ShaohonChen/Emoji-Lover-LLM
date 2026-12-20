@@ -17,6 +17,7 @@ from pathlib import Path
 import datasets
 import numpy as np
 import pytrio
+import swanlab
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,7 @@ BATCH_SIZE = 32
 SEED = 42
 CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
 REASONING_EFFORT = "high"
+SWANLAB_PROJECT = "qwen4-emoji-lover"
 
 
 def render_chat(tokenizer, messages, add_generation_prompt: bool):
@@ -110,6 +112,24 @@ def main() -> None:
         "learning_rate": LEARNING_RATE,
         "batch_size": BATCH_SIZE,
     }
+    swan_run = swanlab.init(
+        project=SWANLAB_PROJECT,
+        name=f"qwen4-emoji-sft-{training_client.training_run_cuid}",
+        config={
+            "model": MODEL_NAME,
+            "dataset": DATASET_REPO,
+            "epochs": EPOCHS,
+            "learning_rate": LEARNING_RATE,
+            "batch_size": BATCH_SIZE,
+            "lora_rank": LORA_RANK,
+            "seed": SEED,
+        },
+        log_dir=str(OUTPUT_DIR / "swanlog"),
+    )
+    if swan_run.mode == "online":
+        run_info["swanlab_url"] = swan_run.url
+        print(f"SwanLab run: {swan_run.url}")
+
     log_path = OUTPUT_DIR / "training_log.jsonl"
     train_start = time.time()
 
@@ -145,6 +165,17 @@ def main() -> None:
             }
             log_file.write(json.dumps(record) + "\n")
             log_file.flush()
+            swanlab.log(
+                {
+                    "train/loss": loss,
+                    "train/learning_rate": lr,
+                    "train/epoch": (step + 1) / len(batches),
+                    "train/batch_seconds": batch_seconds,
+                    "train/tokens": batch_tokens,
+                    "train/tokens_per_second": tokens_per_second,
+                },
+                step=step + 1,
+            )
 
             print(
                 f"Step {step + 1:3d}/{total_steps} | loss {loss:.4f} | lr {lr:.2e}"
@@ -165,6 +196,7 @@ def main() -> None:
     print(f"Training finished in {time.time() - train_start:.1f}s")
     print(f"Sampler weights: {sampler.path}")
     print(f"Run info: {OUTPUT_DIR / 'run_info.json'}")
+    swanlab.finish()
 
 
 if __name__ == "__main__":

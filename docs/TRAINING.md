@@ -7,7 +7,8 @@ This page records the experiment behind the code in [`scripts/train.py`](../scri
 > The current simplified script uses all 500 examples, fixed 32-example batches
 > (16 batches per epoch, 16 steps), and supervises only the final answer after
 > `</think>` (reasoning has loss weight 0). The results below are from the
-> recorded run.
+> recorded run. That run was logged locally only; the current script reports
+> metrics to SwanLab by default.
 
 ## Data
 

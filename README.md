@@ -21,11 +21,14 @@ pip install -r requirements.txt
 # Log in to PyTRIO, or set a valid PYTRIO_API_KEY
 trio login
 
+# SwanLab is used for training metrics by default
+swanlab login
+
 python scripts/train.py
 python scripts/emoji_chat_demo.py
 ```
 
-Training uses PyTRIO and incurs usage costs. The default run is one epoch (16 steps); the script downloads the dataset from Hugging Face into the local cache and writes the loss log and `run_info.json` to `outputs/qwen4_emoji_sft/`.
+Training uses PyTRIO and incurs usage costs. The default run is one epoch (16 steps); the script downloads the dataset from Hugging Face into the local cache and writes the loss log and `run_info.json` to `outputs/qwen4_emoji_sft/`. Metrics are logged to SwanLab by default; if you do not want to upload them, run `swanlab disabled`.
 
 `scripts/emoji_chat_demo.py` reads the sampler path from `outputs/qwen4_emoji_sft/run_info.json` by default:
 
@@ -78,7 +81,8 @@ The dataset is licensed under ODC-BY 1.0; see [NOTICE.md](NOTICE.md) for sources
 - Uses LoRA rank 32, seed 42, peak learning rate 1e-4, and cosine decay;
 - Shuffles all 500 examples and uses fixed 32-example batches (the last batch has 20 examples), making 16 batches per epoch;
 - Runs 16 steps by default (one epoch) and saves the final inference sampler weights;
-- Prints `batch_seconds`, `batch_tokens`, and `tokens_per_second` for every step in the terminal and in `training_log.jsonl`.
+- Prints `batch_seconds`, `batch_tokens`, and `tokens_per_second` for every step in the terminal and in `training_log.jsonl`;
+- Reports `train/loss`, learning rate, epoch, batch time, token count, and tokens/s to SwanLab by default.
 
 The main settings (`EPOCHS`, `LEARNING_RATE`, `BATCH_SIZE`, etc.) are plain constants at the top of the script. Training results, loss, and limitations are recorded in [docs/TRAINING.md](docs/TRAINING.md): a single epoch produced some emoji-style transfer, but it is not consistent yet; some technical answers still do not use emoji.
 
