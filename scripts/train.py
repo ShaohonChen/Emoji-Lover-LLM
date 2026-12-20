@@ -34,8 +34,7 @@ CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
 @dataclass
 class Config:
     learning_rate: float = 1e-4
-    max_steps: int = 65
-    batch_size: int = 16
+    max_steps: int = 48  # one epoch with the default data and token budget
     max_batch_tokens: int = 40960
     max_example_tokens: int = 28000
     lora_rank: int = 32
@@ -82,22 +81,20 @@ def process_example(example: dict, tokenizer) -> pytrio.Datum:
 
 
 def make_batches(data: list[pytrio.Datum], config: Config):
-    """Pack variable-length examples into small batches and shuffle the batches."""
-    # Longest examples first, then start a new batch when either limit is reached.
-    data = sorted(data, key=lambda item: len(item.model_input), reverse=True)
-    batches, batch, batch_tokens = [], [], 0
-    for item in data:
-        n_tokens = len(item.model_input)
-        if batch and (
-            len(batch) >= config.batch_size
-            or batch_tokens + n_tokens > config.max_batch_tokens
-        ):
-            batches.append(batch)
-            batch, batch_tokens = [], 0
-        batch.append(item)
-        batch_tokens += n_tokens
-    if batch:
-        batches.append(batch)
+    """Fill the fewest possible batches as evenly as possible up to the token budget."""
+    total_tokens = sum(len(item.model_input) for item in data)
+    n_batches = math.ceil(total_tokens / config.max_batch_tokens)
+    batches = [[] for _ in range(n_batches)]
+    batch_tokens = [0] * n_batches
+
+    # Longest first; assign each item to the currently lightest batch.
+    for item in sorted(data, key=lambda item: len(item.model_input), reverse=True):
+        i = min(range(n_batches), key=batch_tokens.__getitem__)
+        batches[i].append(item)
+        batch_tokens[i] += len(item.model_input)
+
+    if max(batch_tokens) > config.max_batch_tokens:
+        raise ValueError("max_batch_tokens is too small to fit the longest examples")
     random.Random(config.seed).shuffle(batches)
     return batches
 
