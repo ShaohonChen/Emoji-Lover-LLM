@@ -1,161 +1,198 @@
+"""A minimal PyTRIO SFT example for Qwen4-35B-A3B.
+
+Run from the repository root:
+
+    .venv/bin/python scripts/train.py
+
+The dataset is the ``sft_emoji`` config of Qwen4-Emoji-Lover-500. We put the
+separate ``reasoning_content`` inside the assistant message; Qwen4's tokenizer
+renders it as <think>...</think>, and we train on the full assistant turn.
+"""
+
+import argparse
+import json
 import math
 import random
-import asyncio
-from dataclasses import dataclass, asdict, fields
-import argparse
 import time
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
 
 import datasets
-import swanlab
+import numpy as np
 import pytrio
 
 
-#############
-# 配置类（极简版）
-#############
+ROOT = Path(__file__).resolve().parents[1]
+DATASET_REPO = "ShaohonChen/Qwen4-Emoji-Lover-500"
+DATASET_CONFIG = "sft_emoji"
+OUTPUT_DIR = ROOT / "outputs/qwen4_emoji_sft"
+MODEL_NAME = "Qwen/Qwen4-35B-A3B"
+REASONING_EFFORT = "high"
+CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
+
+
 @dataclass
 class Config:
-    # 数据配置
-    data_file: str = "./data/train.json"
-    max_length: int = 4096
-    # 模型配置
-    model_name: str = "Qwen/Qwen3.8-27B"
-    lora_rank: int = 32
-    # 训练配置
-    seed: int = 42
-    batch_size: int = 32
     learning_rate: float = 1e-4
-    max_steps: int = 256
-    # 保存与评估
-    save_steps: int = 25
-    checkpoint_ttl_seconds: int = 24 * 60 * 60
-    eval_steps: int = 0
+    max_steps: int = 65
+    batch_size: int = 16
+    max_batch_tokens: int = 40960
+    max_example_tokens: int = 28000
+    lora_rank: int = 32
+    seed: int = 42
 
 
 def parse_args() -> Config:
-    """解析命令行参数"""
     parser = argparse.ArgumentParser()
     for field in fields(Config):
         parser.add_argument(f"--{field.name}", default=field.default, type=field.type)
     return Config(**vars(parser.parse_args()))
 
 
-#############
-# 数据处理函数
-#############
-def process_example(example, tokenizer):
-    reasoning_effort = random.choice(["xhigh", "medium", "low"])    # for Qwen3.8
-    messages = example["messages"]
-    prompt_text = tokenizer.apply_chat_template(messages[:-1], tokenize=False, add_generation_prompt=True, reasoning_effort=reasoning_effort)
-    completion_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False, reasoning_effort=reasoning_effort)[len(prompt_text):]
-    prompt_tokens = tokenizer.encode(prompt_text)
-    completion_tokens = tokenizer.encode(completion_text)
-    prompt_weights = [0] * len(prompt_tokens)
-    completion_weights = [1] * len(completion_tokens)
-    tokens = prompt_tokens + completion_tokens
-    weights = prompt_weights + completion_weights
-    input_tokens = tokens[:-1]
-    target_tokens = tokens[1:]
-    weights = weights[1:]
+def render_chat(tokenizer, messages, add_generation_prompt: bool):
+    return tokenizer.apply_chat_template(
+        messages,
+        tokenize=True,
+        add_generation_prompt=add_generation_prompt,
+        reasoning_effort=REASONING_EFFORT,
+        preserve_thinking=True,
+    )
+
+
+def process_example(example: dict, tokenizer) -> pytrio.Datum:
+    """Turn one row into a PyTRIO Datum, with loss only on the assistant turn."""
+    messages = [dict(message) for message in example["messages"]]
+    messages[-1]["reasoning_content"] = example["reasoning_content"]
+
+    prompt_ids = render_chat(tokenizer, messages[:-1], add_generation_prompt=True)
+    full_ids = render_chat(tokenizer, messages, add_generation_prompt=False)
+    if full_ids[:len(prompt_ids)] != prompt_ids:
+        raise ValueError("prompt is not a prefix of the full conversation")
+
+    # 0 for the prompt; 1 for reasoning, the emoji answer, and <|im_end|>.
+    weights = [0] * len(prompt_ids) + [1] * (len(full_ids) - len(prompt_ids))
+
     return pytrio.Datum(
-        model_input=pytrio.ModelInput.from_ints(tokens=input_tokens),
+        model_input=pytrio.ModelInput.from_ints(tokens=full_ids[:-1]),
         loss_fn_inputs={
-            "weights": weights,
-            "target_tokens": target_tokens,
+            "weights": np.asarray(weights[1:], dtype=np.float32),
+            "target_tokens": np.asarray(full_ids[1:], dtype=np.int32),
         },
     )
 
 
-#############
-# 核心训练主函数
-#############
-def main():
-    # 初始化配置
+def make_batches(data: list[pytrio.Datum], config: Config):
+    """Pack variable-length examples into small batches and shuffle the batches."""
+    # Longest examples first, then start a new batch when either limit is reached.
+    data = sorted(data, key=lambda item: len(item.model_input), reverse=True)
+    batches, batch, batch_tokens = [], [], 0
+    for item in data:
+        n_tokens = len(item.model_input)
+        if batch and (
+            len(batch) >= config.batch_size
+            or batch_tokens + n_tokens > config.max_batch_tokens
+        ):
+            batches.append(batch)
+            batch, batch_tokens = [], 0
+        batch.append(item)
+        batch_tokens += n_tokens
+    if batch:
+        batches.append(batch)
+    random.Random(config.seed).shuffle(batches)
+    return batches
+
+
+def main() -> None:
     config = parse_args()
-    random.seed(config.seed)
-    swanlab.init(
-        experiment_name=f"{config.model_name}-r{config.lora_rank}-B{config.batch_size}-LR{config.learning_rate}",
-        config=asdict(config),
-    )
-    # 初始化pytrio客户端
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    print(f"Loading dataset {DATASET_REPO} ({DATASET_CONFIG})...")
+    dataset = datasets.load_dataset(DATASET_REPO, DATASET_CONFIG, split="train")
+
+    print("Connecting to PyTRIO...")
     service_client = pytrio.ServiceClient()
     training_client = service_client.create_lora_training_client(
-        base_model=config.model_name, rank=config.lora_rank, seed=config.seed
+        base_model=MODEL_NAME,
+        rank=config.lora_rank,
+        seed=config.seed,
+        display_name="qwen4-emoji-lover-sft",
+        description="SFT style experiment on Qwen4-Emoji-Lover-500",
     )
     tokenizer = training_client.get_tokenizer()
-    # 读取数据集
-    train_dataset = datasets.load_dataset(
-        "json", data_files=config.data_file, split="train"
+
+    data = []
+    for example in dataset:
+        datum = process_example(example, tokenizer)
+        if len(datum.model_input) + 1 > config.max_example_tokens:
+            continue  # extreme lengths make a PyTRIO training event fail
+        data.append(datum)
+    print(f"Using {len(data)} / {len(dataset)} examples")
+
+    batches = make_batches(data, config)
+    print(f"Built {len(batches)} batches for {config.max_steps} steps")
+
+    run_info = {
+        "training_run": training_client.training_run_cuid,
+        "model": MODEL_NAME,
+        "config": asdict(config),
+    }
+    log_path = OUTPUT_DIR / "training_log.jsonl"
+    train_start = time.time()
+
+    with log_path.open("w", encoding="utf-8") as log_file:
+        for step in range(config.max_steps):
+            batch = batches[step % len(batches)]
+            batch_tokens = sum(len(item.model_input) for item in batch)
+
+            batch_start = time.perf_counter()
+            fwd_bwd_future = training_client.forward_backward(batch, "cross_entropy")
+            lr = config.learning_rate * 0.5 * (
+                1 + math.cos(math.pi * step / config.max_steps)
+            )
+            optim_future = training_client.optim_step(
+                pytrio.AdamParams(learning_rate=lr)
+            )
+            fwd_bwd_result = fwd_bwd_future.result()
+            optim_future.result()
+            batch_seconds = time.perf_counter() - batch_start
+            tokens_per_second = batch_tokens / batch_seconds
+
+            batch_weights = sum(
+                float(np.sum(item.loss_fn_inputs["weights"].data)) for item in batch
+            )
+            loss = fwd_bwd_result.metrics["loss_sum"] / batch_weights
+            record = {
+                "step": step,
+                "loss": loss,
+                "learning_rate": lr,
+                "batch_seconds": batch_seconds,
+                "batch_tokens": batch_tokens,
+                "tokens_per_second": tokens_per_second,
+                "elapsed_seconds": time.time() - train_start,
+            }
+            log_file.write(json.dumps(record) + "\n")
+            log_file.flush()
+
+            print(
+                f"Step {step + 1:3d}/{config.max_steps} | loss {loss:.4f} | "
+                f"lr {lr:.2e}"
+            )
+            print(
+                f"         batch time {batch_seconds:.1f}s | "
+                f"{batch_tokens:,} tokens | {tokens_per_second:,.1f} tokens/s"
+            )
+
+    sampler = training_client.save_weights_for_sampler(
+        name="final", ttl_seconds=CHECKPOINT_TTL_SECONDS
+    ).result()
+    run_info["sampler_path"] = sampler.path
+    (OUTPUT_DIR / "run_info.json").write_text(
+        json.dumps(run_info, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    print(f"训练集大小: {len(train_dataset)}")
-    # 训练主循环
-    print("开始训练...")
-    total_token_num = 0
-    loop_start_time = time.time()
-    train_start_time = loop_start_time
-    for step in range(config.max_steps):
 
-        # ===================== 获取训练批次 =====================
-        batch_start = step * config.batch_size
-        batch_data = [
-            train_dataset[(batch_start + offset) % len(train_dataset)]
-            for offset in range(config.batch_size)
-        ]
-        batch = [process_example(item, tokenizer) for item in batch_data]
-        # ===================== 前向+反向传播 =====================
-        fwd_bwd_future = training_client.forward_backward(batch)
-        # ===================== 计算学习率+参数更新 =====================
-        lr_scale = 0.5 * (1 + math.cos(math.pi * step / config.max_steps))
-        current_lr = config.learning_rate * lr_scale
-        optim_params = pytrio.AdamParams(learning_rate=current_lr)
-        optim_future = training_client.optim_step(optim_params)
-        fwd_bwd_result = fwd_bwd_future.result()
-        optim_result = optim_future.result()
-
-        # ===================== 指标计算 & SwanLab记录 =====================
-        batch_token_num = sum(len(item.model_input) + 1 for item in batch)
-        batch_weights = sum(sum(item.loss_fn_inputs["weights"].data) for item in batch)
-        train_epoch = step * config.batch_size / len(train_dataset)
-        total_token_num += batch_token_num
-        estimate_time = (time.time() - train_start_time) / (step + 1) * (config.max_steps - step - 1)
-
-        swanlab.log(
-            {
-                "train/loss": fwd_bwd_result.metrics["loss_sum"] / batch_weights,
-                "train/learning_rate": current_lr,
-                "train/train_epoch": train_epoch,
-                "dataset/num_tokens_in_batch": batch_token_num,
-                "dataset/num_weights_in_batch": batch_weights,
-                "cost/total_token_num": total_token_num,
-                "cost/loop_time": time.time() - loop_start_time,
-            },
-            step=step,
-        )
-        print(
-            f"Step {step}: Loss={fwd_bwd_result.metrics['loss_sum']/batch_weights:.4f}, LR={current_lr:.4e}, Epoch={train_epoch:.4f}, Loop Time={time.time() - loop_start_time:.4f}, Estimate Time={estimate_time:.4f}"
-        )
-        loop_start_time = time.time()
-        # ===================== 保存模型 =====================
-        if config.save_steps > 0 and (step + 1) % config.save_steps == 0 or step == config.max_steps - 1:
-            checkpoint_name = f"{step + 1:05d}"
-            checkpoint = training_client.save_state(
-                name=checkpoint_name,
-                ttl_seconds=config.checkpoint_ttl_seconds,
-            ).result()
-            swanlab.log(
-                {"checkpoints/state_path": swanlab.Text(checkpoint.path, caption="state_dict")}, step=step
-            )
-            print(f"已保存训练状态: {checkpoint.path}")
-            sample_weight = training_client.save_weights_for_sampler(
-                name=checkpoint_name,
-                ttl_seconds=config.checkpoint_ttl_seconds,
-            ).result()
-            print(f"已保存采样模型: {sample_weight.path}")
-            swanlab.log(
-                {"checkpoints/save_path": swanlab.Text(sample_weight.path, caption="sampler")}, step=step
-            )
-    swanlab.finish()
-    print("🏁 训练完成！")
+    print(f"Training finished in {time.time() - train_start:.1f}s")
+    print(f"Sampler weights: {sampler.path}")
+    print(f"Run info: {OUTPUT_DIR / 'run_info.json'}")
 
 
 if __name__ == "__main__":

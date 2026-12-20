@@ -1,7 +1,8 @@
-fastapi>=0.115.0
-openai>=1.0.0
-uvicorn[standard]>=0.30.0
-datasets>=3.0.0
+# Python 3.11+
+datasets>=5.2.0
+modelscope>=1.40.3
 numpy>=1.26.0
-swanlab>=0.4.0
-pytrio
+openai>=1.0.0
+pytrio>=0.2.13
+tiktoken>=0.14.0
+transformers>=5.27.1
