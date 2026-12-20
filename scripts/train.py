@@ -86,10 +86,11 @@ def make_batches(data: list[pytrio.Datum]):
 
 def main() -> None:
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.WARNING,
         format="%(asctime)s | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    logger.setLevel(logging.INFO)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     logger.info("Loading dataset %s (%s)...", DATASET_REPO, DATASET_CONFIG)
