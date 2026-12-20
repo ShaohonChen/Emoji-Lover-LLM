@@ -1,20 +1,17 @@
-"""A minimal PyTRIO SFT example for Qwen4-35B-A3B.
+"""A small PyTRIO SFT example for Qwen4-35B-A3B.
 
 Run from the repository root:
 
     .venv/bin/python scripts/train.py
 
-The dataset is the ``sft_emoji`` config of Qwen4-Emoji-Lover-500. We put the
-separate ``reasoning_content`` inside the assistant message; Qwen4's tokenizer
-renders it as <think>...</think>, and we train on the full assistant turn.
+We use the ``sft_emoji`` config of Qwen4-Emoji-Lover-500. The reasoning is
+part of the model input, but the SFT loss is computed only on the final answer.
 """
 
-import argparse
 import json
 import math
 import random
 import time
-from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 import datasets
@@ -27,25 +24,16 @@ DATASET_REPO = "ShaohonChen/Qwen4-Emoji-Lover-500"
 DATASET_CONFIG = "sft_emoji"
 OUTPUT_DIR = ROOT / "outputs/qwen4_emoji_sft"
 MODEL_NAME = "Qwen/Qwen4-35B-A3B"
-REASONING_EFFORT = "high"
+
+# Main experiment settings: edit these to try your own run.
+EPOCHS = 1
+LEARNING_RATE = 1e-4
+LORA_RANK = 32
+MAX_BATCH_TOKENS = 40960
+MAX_EXAMPLE_TOKENS = 28000  # two longer examples made PyTRIO events fail
+SEED = 42
 CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
-
-
-@dataclass
-class Config:
-    learning_rate: float = 1e-4
-    max_steps: int = 48  # one epoch with the default data and token budget
-    max_batch_tokens: int = 40960
-    max_example_tokens: int = 28000
-    lora_rank: int = 32
-    seed: int = 42
-
-
-def parse_args() -> Config:
-    parser = argparse.ArgumentParser()
-    for field in fields(Config):
-        parser.add_argument(f"--{field.name}", default=field.default, type=field.type)
-    return Config(**vars(parser.parse_args()))
+REASONING_EFFORT = "high"
 
 
 def render_chat(tokenizer, messages, add_generation_prompt: bool):
@@ -59,7 +47,7 @@ def render_chat(tokenizer, messages, add_generation_prompt: bool):
 
 
 def process_example(example: dict, tokenizer) -> pytrio.Datum:
-    """Turn one row into a PyTRIO Datum, with loss only on the final answer."""
+    """Turn one chat row into a PyTRIO Datum with a final-answer-only loss mask."""
     messages = [dict(message) for message in example["messages"]]
     messages[-1]["reasoning_content"] = example["reasoning_content"]
 
@@ -68,8 +56,8 @@ def process_example(example: dict, tokenizer) -> pytrio.Datum:
     if full_ids[:len(prompt_ids)] != prompt_ids:
         raise ValueError("prompt is not a prefix of the full conversation")
 
-    # Qwen4 writes reasoning inside <think>...</think>. Supervise only the
-    # final answer after </think> (including the closing <|im_end|>).
+    # Qwen4 puts reasoning inside <think>...</think>. Start the loss after
+    # the closing </think>; the final answer ends with <|im_end|>.
     think_end = tokenizer.encode("</think>", allow_special_tokens=True)
     if len(think_end) != 1:
         raise ValueError("Qwen4 tokenizer should encode </think> as one token")
@@ -86,27 +74,26 @@ def process_example(example: dict, tokenizer) -> pytrio.Datum:
     )
 
 
-def make_batches(data: list[pytrio.Datum], config: Config):
-    """Fill the fewest possible batches as evenly as possible up to the token budget."""
+def make_batches(data: list[pytrio.Datum]):
+    """Pack all examples into batches that are as full as possible."""
     total_tokens = sum(len(item.model_input) for item in data)
-    n_batches = math.ceil(total_tokens / config.max_batch_tokens)
+    n_batches = math.ceil(total_tokens / MAX_BATCH_TOKENS)
     batches = [[] for _ in range(n_batches)]
     batch_tokens = [0] * n_batches
 
-    # Longest first; assign each item to the currently lightest batch.
-    for item in sorted(data, key=lambda item: len(item.model_input), reverse=True):
-        i = min(range(n_batches), key=batch_tokens.__getitem__)
+    # Longest first; always add to the currently lightest batch.
+    for item in sorted(data, key=lambda x: len(x.model_input), reverse=True):
+        i = min(range(n_batches), key=lambda i: batch_tokens[i])
         batches[i].append(item)
         batch_tokens[i] += len(item.model_input)
 
-    if max(batch_tokens) > config.max_batch_tokens:
-        raise ValueError("max_batch_tokens is too small to fit the longest examples")
-    random.Random(config.seed).shuffle(batches)
+    if max(batch_tokens) > MAX_BATCH_TOKENS:
+        raise ValueError("MAX_BATCH_TOKENS is too small for this dataset")
+    random.Random(SEED).shuffle(batches)
     return batches
 
 
 def main() -> None:
-    config = parse_args()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading dataset {DATASET_REPO} ({DATASET_CONFIG})...")
@@ -116,8 +103,8 @@ def main() -> None:
     service_client = pytrio.ServiceClient()
     training_client = service_client.create_lora_training_client(
         base_model=MODEL_NAME,
-        rank=config.lora_rank,
-        seed=config.seed,
+        rank=LORA_RANK,
+        seed=SEED,
         display_name="qwen4-emoji-lover-sft",
         description="SFT style experiment on Qwen4-Emoji-Lover-500",
     )
@@ -126,31 +113,34 @@ def main() -> None:
     data = []
     for example in dataset:
         datum = process_example(example, tokenizer)
-        if len(datum.model_input) + 1 > config.max_example_tokens:
-            continue  # extreme lengths make a PyTRIO training event fail
+        if len(datum.model_input) + 1 > MAX_EXAMPLE_TOKENS:
+            continue
         data.append(datum)
     print(f"Using {len(data)} / {len(dataset)} examples")
 
-    batches = make_batches(data, config)
-    print(f"Built {len(batches)} batches for {config.max_steps} steps")
+    batches = make_batches(data)
+    total_steps = EPOCHS * len(batches)
+    print(f"Built {len(batches)} batches; training for {total_steps} steps")
 
     run_info = {
         "training_run": training_client.training_run_cuid,
         "model": MODEL_NAME,
-        "config": asdict(config),
+        "epochs": EPOCHS,
+        "learning_rate": LEARNING_RATE,
+        "max_batch_tokens": MAX_BATCH_TOKENS,
     }
     log_path = OUTPUT_DIR / "training_log.jsonl"
     train_start = time.time()
 
     with log_path.open("w", encoding="utf-8") as log_file:
-        for step in range(config.max_steps):
+        for step in range(total_steps):
             batch = batches[step % len(batches)]
             batch_tokens = sum(len(item.model_input) for item in batch)
 
             batch_start = time.perf_counter()
             fwd_bwd_future = training_client.forward_backward(batch, "cross_entropy")
-            lr = config.learning_rate * 0.5 * (
-                1 + math.cos(math.pi * step / config.max_steps)
+            lr = LEARNING_RATE * 0.5 * (
+                1 + math.cos(math.pi * step / total_steps)
             )
             optim_future = training_client.optim_step(
                 pytrio.AdamParams(learning_rate=lr)
@@ -165,20 +155,18 @@ def main() -> None:
             )
             loss = fwd_bwd_result.metrics["loss_sum"] / batch_weights
             record = {
-                "step": step,
+                "step": step + 1,
                 "loss": loss,
                 "learning_rate": lr,
                 "batch_seconds": batch_seconds,
                 "batch_tokens": batch_tokens,
                 "tokens_per_second": tokens_per_second,
-                "elapsed_seconds": time.time() - train_start,
             }
             log_file.write(json.dumps(record) + "\n")
             log_file.flush()
 
             print(
-                f"Step {step + 1:3d}/{config.max_steps} | loss {loss:.4f} | "
-                f"lr {lr:.2e}"
+                f"Step {step + 1:3d}/{total_steps} | loss {loss:.4f} | lr {lr:.2e}"
             )
             print(
                 f"         batch time {batch_seconds:.1f}s | "

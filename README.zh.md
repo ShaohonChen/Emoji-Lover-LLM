@@ -80,7 +80,7 @@ ds = load_dataset("ShaohonChen/Qwen4-Emoji-Lover-500", "sft_emoji", split="train
 - 默认训练 48 步（1 个 epoch），最后保存推理用 sampler 权重；
 - 每个 step 在终端和 `training_log.jsonl` 中输出 `batch_seconds`、`batch_tokens` 和 `tokens_per_second`。
 
-早期实验发现，32 条随机批次和 30,734-token 的超长样本会让 PyTRIO training event 失败，因此脚本使用保守的 token 预算。修改 `max_batch_tokens` 会改变 batch 数量，需要相应调整 `max_steps`。训练结果、loss 和限制见 [docs/TRAINING.md](docs/TRAINING.md)：单 epoch 已出现 Emoji 风格迁移，但还不稳定，部分技术类回复仍不使用 Emoji。
+早期实验发现，32 条随机批次和 30,734-token 的超长样本会让 PyTRIO training event 失败，因此脚本使用保守的 token 预算。主要设置（`EPOCHS`、`LEARNING_RATE`、`MAX_BATCH_TOKENS` 等）都是脚本顶部的普通常量。训练结果、loss 和限制见 [docs/TRAINING.md](docs/TRAINING.md)：单 epoch 已出现 Emoji 风格迁移，但还不稳定，部分技术类回复仍不使用 Emoji。
 
 ## 仓库结构
 

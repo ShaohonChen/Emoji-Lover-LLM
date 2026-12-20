@@ -80,7 +80,7 @@ The dataset is licensed under ODC-BY 1.0; see [NOTICE.md](NOTICE.md) for sources
 - Runs 48 steps by default (one epoch) and saves the final inference sampler weights;
 - Prints `batch_seconds`, `batch_tokens`, and `tokens_per_second` for every step in the terminal and in `training_log.jsonl`.
 
-Early experiments showed that random 32-example batches and a 30,734-token example made PyTRIO training events fail, so the script uses a conservative token budget. Changing `max_batch_tokens` changes the number of batches; update `max_steps` accordingly. Training results, loss, and limitations are recorded in [docs/TRAINING.md](docs/TRAINING.md): a single epoch produced some emoji-style transfer, but it is not consistent yet; some technical answers still do not use emoji.
+Early experiments showed that random 32-example batches and a 30,734-token example made PyTRIO training events fail, so the script uses a conservative token budget. The main settings (`EPOCHS`, `LEARNING_RATE`, `MAX_BATCH_TOKENS`, etc.) are plain constants at the top of the script. Training results, loss, and limitations are recorded in [docs/TRAINING.md](docs/TRAINING.md): a single epoch produced some emoji-style transfer, but it is not consistent yet; some technical answers still do not use emoji.
 
 ## Repository layout
 
