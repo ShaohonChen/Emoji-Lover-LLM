@@ -1,62 +1,64 @@
 # Emoji Lover LLM
 
-在 **Qwen4-35B-A3B** 上用 [PyTRIO](https://docs.pytrio.com/) 做一个 Emoji 风格 SFT 小实验。仓库包含数据集入口、简洁的训练脚本，以及一个通过 PyTRIO OpenAI 兼容接口流式输出的交互 demo。
+A small emoji-style SFT experiment on **Qwen4-35B-A3B** with [PyTRIO](https://docs.pytrio.com/). The repository contains a dataset entry point, a compact training script, and an interactive streaming demo built on PyTRIO's OpenAI-compatible API.
 
-- **数据集**：[Qwen4 Emoji Lover 500](https://huggingface.co/datasets/ShaohonChen/Qwen4-Emoji-Lover-500)
-- **训练脚本**：[scripts/train.py](scripts/train.py)
-- **流式 demo**：[scripts/emoji_chat_demo.py](scripts/emoji_chat_demo.py)
-- **训练记录与限制**：[docs/TRAINING.md](docs/TRAINING.md)
+English | [简体中文](README.zh.md)
 
-## 快速开始
+- **Dataset**: [Qwen4 Emoji Lover 500](https://huggingface.co/datasets/ShaohonChen/Qwen4-Emoji-Lover-500)
+- **Training script**: [scripts/train.py](scripts/train.py)
+- **Streaming demo**: [scripts/emoji_chat_demo.py](scripts/emoji_chat_demo.py)
+- **Training notes and limitations**: [docs/TRAINING.md](docs/TRAINING.md)
 
-需要 Python 3.11+。
+## Quick start
+
+Requires Python 3.11+.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 登录 PyTRIO；或直接设置有效的 PYTRIO_API_KEY
+# Log in to PyTRIO, or set a valid PYTRIO_API_KEY
 trio login
 
 python scripts/train.py
 python scripts/emoji_chat_demo.py
 ```
 
-训练会调用 PyTRIO 并产生费用。默认训练一个 epoch（65 步）；脚本会把数据集从 Hugging Face 下载到本地缓存，并在 `outputs/qwen4_emoji_sft/` 写入训练日志和 `run_info.json`。
+Training uses PyTRIO and incurs usage costs. The default run is one epoch (65 steps); the script downloads the dataset from Hugging Face into the local cache and writes the loss log and `run_info.json` to `outputs/qwen4_emoji_sft/`.
 
-`scripts/emoji_chat_demo.py` 默认读取 `outputs/qwen4_emoji_sft/run_info.json` 中的 sampler 路径：
+`scripts/emoji_chat_demo.py` reads the sampler path from `outputs/qwen4_emoji_sft/run_info.json` by default:
 
 ```text
 You: 今天工作有点累，能鼓励我一下吗？
 Qwen4: 辛苦了 🌿 ...
 ```
 
-输入 `exit` 退出。可用选项：
+Enter `exit` to quit. Available options:
 
 ```bash
-# 显示思考过程
+# Show the model's reasoning
 python scripts/emoji_chat_demo.py --show_reasoning
 
-# 确定性生成
+# Deterministic generation
 python scripts/emoji_chat_demo.py --temperature 0
 
-# 指定其他 sampler 路径或 base model
+# Use another sampler path or the base model
 python scripts/emoji_chat_demo.py --model Qwen/Qwen4-35B-A3B
 ```
 
-API Key 优先读取 `PYTRIO_API_KEY`；未设置时沿用 `trio login` 保存的 `~/.pytrio/config.toml`。PyTRIO sampler 路径有 24 小时 TTL，demo 应在训练结束后尽快运行。
+The API key is read from `PYTRIO_API_KEY` first; if it is not set, the demo uses the `~/.pytrio/config.toml` saved by `trio login`. PyTRIO sampler paths have a 24-hour TTL, so run the demo soon after training.
 
-## 数据集
+## Dataset
 
-[Qwen4 Emoji Lover 500](https://huggingface.co/datasets/ShaohonChen/Qwen4-Emoji-Lover-500) 包含 500 条单轮对话：同一个问题的普通回复和 Emoji 风格回复，以及未改动的 `reasoning_content`。
+[Qwen4 Emoji Lover 500](https://huggingface.co/datasets/ShaohonChen/Qwen4-Emoji-Lover-500) contains 500 single-turn chats: a normal answer and an emoji-styled answer for the same prompt, plus the unchanged `reasoning_content`.
 
-| config | 内容 |
+| config | Contents |
 |---|---|
-| `pairs` | 原始普通回复、Emoji 回复和改写统计 |
-| `sft_emoji` | `messages`：user → Emoji assistant |
-| `sft_normal` | `messages`：user → 普通 assistant |
-| `dpo_style` | 风格偏好：`chosen` 为 Emoji 版，`rejected` 为普通版 |
+| `pairs` | Normal answer, emoji answer, and rewrite statistics |
+| `sft_emoji` | `messages`: user → emoji assistant |
+| `sft_normal` | `messages`: user → normal assistant |
+| `dpo_style` | Style preference: `chosen` is the emoji version, `rejected` is the normal version |
 
 ```python
 from datasets import load_dataset
@@ -64,37 +66,37 @@ from datasets import load_dataset
 ds = load_dataset("ShaohonChen/Qwen4-Emoji-Lover-500", "sft_emoji", split="train")
 ```
 
-数据集使用 ODC-BY 1.0；来源与修改说明见 [NOTICE.md](NOTICE.md)。`dpo_style` 只是“Emoji 风格 vs 普通风格”的偏好，不是通用质量偏好金标准。
+The dataset is licensed under ODC-BY 1.0; see [NOTICE.md](NOTICE.md) for sources and changes. `dpo_style` is only an “emoji style vs. normal style” preference, not a general-purpose quality preference.
 
-## 训练脚本做了什么
+## What the training script does
 
-`scripts/train.py` 是一个约 200 行的 PyTRIO SFT 教学示例：
+`scripts/train.py` is a roughly 200-line PyTRIO SFT tutorial:
 
-- 读取 Hugging Face 上的 `sft_emoji` config；
-- 用 Qwen4 原生 tokenizer 渲染对话，把单独的 `reasoning_content` 放入 assistant 的 `<think>...</think>` 块；
-- 固定 `reasoning_effort="high"`，prompt loss 权重为 0，assistant turn（含 reasoning 和 Emoji 回答）的 loss 权重为 1；
-- 使用 LoRA rank 32、seed 42、peak learning rate 1e-4 和 cosine decay；
-- 使用 token 预算组批：每批最多 16 条、40,960 input tokens，并跳过 2 条超过 28,000 tokens 的超长样本，实际训练 498 条；
-- 默认训练 65 步（约 1 个 epoch），最后保存推理用 sampler 权重；
-- 每个 step 在终端和 `training_log.jsonl` 中输出 `batch_seconds`、`batch_tokens` 和 `tokens_per_second`。
+- Loads the `sft_emoji` config from Hugging Face;
+- Uses Qwen4's native tokenizer and puts the separate `reasoning_content` inside the assistant's `<think>...</think>` block;
+- Uses `reasoning_effort="high"`, with loss weight 0 on the prompt and 1 on the assistant turn (including reasoning and the emoji answer);
+- Uses LoRA rank 32, seed 42, peak learning rate 1e-4, and cosine decay;
+- Uses token-budgeted batches: at most 16 examples and 40,960 input tokens per batch, skipping 2 examples above 28,000 tokens, leaving 498 training examples;
+- Runs 65 steps by default (about one epoch) and saves the final inference sampler weights;
+- Prints `batch_seconds`, `batch_tokens`, and `tokens_per_second` for every step in the terminal and in `training_log.jsonl`.
 
-早期实验发现，32 条随机批次和 30,734-token 的超长样本会让 PyTRIO training event 失败，因此采用了上述批次限制。训练结果、loss 和限制见 [docs/TRAINING.md](docs/TRAINING.md)：单 epoch 已出现 Emoji 风格迁移，但还不稳定，部分技术类回复仍不使用 Emoji。
+Early experiments showed that random 32-example batches and a 30,734-token example made PyTRIO training events fail, so the script uses the batch limits above. Training results, loss, and limitations are recorded in [docs/TRAINING.md](docs/TRAINING.md): a single epoch produced some emoji-style transfer, but it is not consistent yet; some technical answers still do not use emoji.
 
-## 仓库结构
+## Repository layout
 
 ```text
-scripts/train.py              Qwen4 SFT 训练脚本
-scripts/emoji_chat_demo.py    流式生成 demo
-docs/TRAINING.md              训练结果、参数调整和限制
-docs/ODC-BY-1.0.txt           数据集许可证
-NOTICE.md                     数据集来源与修改说明
-requirements.txt              运行依赖
+scripts/train.py              Qwen4 SFT training script
+scripts/emoji_chat_demo.py    Streaming demo
+docs/TRAINING.md              Training results, parameter changes, and limitations
+docs/ODC-BY-1.0.txt           Dataset license
+NOTICE.md                     Dataset sources and changes
+requirements.txt              Runtime dependencies
 ```
 
-`data/`、`outputs/`、`analysis/` 和 `.venv/` 是本地的数据和实验产物，已加入 `.gitignore`。
+`data/`, `outputs/`, `analysis/`, and `.venv/` are local data and experiment artifacts and are listed in `.gitignore`.
 
 ## License
 
-- 代码：[MIT](LICENSE)
-- 数据集：[ODC-BY 1.0](docs/ODC-BY-1.0.txt)
-- Qwen4-35B-A3B 的模型权重不包含在本仓库中，其许可证以模型发布页为准。
+- Code: [MIT](LICENSE)
+- Dataset: [ODC-BY 1.0](docs/ODC-BY-1.0.txt)
+- The Qwen4-35B-A3B model weights are not included in this repository; their license is governed by the model release.
