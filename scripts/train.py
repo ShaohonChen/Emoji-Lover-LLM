@@ -9,6 +9,7 @@ part of the model input, but the SFT loss is computed only on the final answer.
 """
 
 import json
+import logging
 import math
 import random
 import time
@@ -35,6 +36,8 @@ SEED = 42
 CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
 REASONING_EFFORT = "high"
 SWANLAB_PROJECT = "qwen4-emoji-lover"
+
+logger = logging.getLogger(__name__)
 
 
 def render_chat(tokenizer, messages, add_generation_prompt: bool):
@@ -82,12 +85,17 @@ def make_batches(data: list[pytrio.Datum]):
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading dataset {DATASET_REPO} ({DATASET_CONFIG})...")
+    logger.info("Loading dataset %s (%s)...", DATASET_REPO, DATASET_CONFIG)
     dataset = datasets.load_dataset(DATASET_REPO, DATASET_CONFIG, split="train")
 
-    print("Connecting to PyTRIO...")
+    logger.info("Connecting to PyTRIO...")
     service_client = pytrio.ServiceClient()
     training_client = service_client.create_lora_training_client(
         base_model=MODEL_NAME,
@@ -99,11 +107,11 @@ def main() -> None:
     tokenizer = training_client.get_tokenizer()
 
     data = [process_example(example, tokenizer) for example in dataset]
-    print(f"Using {len(data)} examples")
+    logger.info("Using %d examples", len(data))
 
     batches = make_batches(data)
     total_steps = EPOCHS * len(batches)
-    print(f"Built {len(batches)} batches; training for {total_steps} steps")
+    logger.info("Built %d batches; training for %d steps", len(batches), total_steps)
 
     run_info = {
         "training_run": training_client.training_run_cuid,
@@ -128,62 +136,50 @@ def main() -> None:
     )
     if swan_run.mode == "online":
         run_info["swanlab_url"] = swan_run.url
-        print(f"SwanLab run: {swan_run.url}")
+        logger.info("SwanLab run: %s", swan_run.url)
 
-    log_path = OUTPUT_DIR / "training_log.jsonl"
     train_start = time.time()
+    for step in range(total_steps):
+        batch = batches[step % len(batches)]
+        batch_tokens = sum(len(item.model_input) for item in batch)
 
-    with log_path.open("w", encoding="utf-8") as log_file:
-        for step in range(total_steps):
-            batch = batches[step % len(batches)]
-            batch_tokens = sum(len(item.model_input) for item in batch)
+        batch_start = time.perf_counter()
+        fwd_bwd_future = training_client.forward_backward(batch, "cross_entropy")
+        lr = LEARNING_RATE * 0.5 * (
+            1 + math.cos(math.pi * step / total_steps)
+        )
+        optim_future = training_client.optim_step(
+            pytrio.AdamParams(learning_rate=lr)
+        )
+        fwd_bwd_result = fwd_bwd_future.result()
+        optim_future.result()
+        batch_seconds = time.perf_counter() - batch_start
+        tokens_per_second = batch_tokens / batch_seconds
 
-            batch_start = time.perf_counter()
-            fwd_bwd_future = training_client.forward_backward(batch, "cross_entropy")
-            lr = LEARNING_RATE * 0.5 * (
-                1 + math.cos(math.pi * step / total_steps)
-            )
-            optim_future = training_client.optim_step(
-                pytrio.AdamParams(learning_rate=lr)
-            )
-            fwd_bwd_result = fwd_bwd_future.result()
-            optim_future.result()
-            batch_seconds = time.perf_counter() - batch_start
-            tokens_per_second = batch_tokens / batch_seconds
+        batch_weights = sum(
+            float(np.sum(item.loss_fn_inputs["weights"].data)) for item in batch
+        )
+        loss = fwd_bwd_result.metrics["loss_sum"] / batch_weights
+        swanlab.log(
+            {
+                "train/loss": loss,
+                "train/learning_rate": lr,
+                "train/epoch": (step + 1) / len(batches),
+                "train/batch_seconds": batch_seconds,
+                "train/tokens": batch_tokens,
+                "train/tokens_per_second": tokens_per_second,
+            },
+            step=step + 1,
+        )
 
-            batch_weights = sum(
-                float(np.sum(item.loss_fn_inputs["weights"].data)) for item in batch
-            )
-            loss = fwd_bwd_result.metrics["loss_sum"] / batch_weights
-            record = {
-                "step": step + 1,
-                "loss": loss,
-                "learning_rate": lr,
-                "batch_seconds": batch_seconds,
-                "batch_tokens": batch_tokens,
-                "tokens_per_second": tokens_per_second,
-            }
-            log_file.write(json.dumps(record) + "\n")
-            log_file.flush()
-            swanlab.log(
-                {
-                    "train/loss": loss,
-                    "train/learning_rate": lr,
-                    "train/epoch": (step + 1) / len(batches),
-                    "train/batch_seconds": batch_seconds,
-                    "train/tokens": batch_tokens,
-                    "train/tokens_per_second": tokens_per_second,
-                },
-                step=step + 1,
-            )
-
-            print(
-                f"Step {step + 1:3d}/{total_steps} | loss {loss:.4f} | lr {lr:.2e}"
-            )
-            print(
-                f"         batch time {batch_seconds:.1f}s | "
-                f"{batch_tokens:,} tokens | {tokens_per_second:,.1f} tokens/s"
-            )
+        logger.info(
+            "Step %3d/%d | loss %.4f | lr %.2e",
+            step + 1, total_steps, loss, lr,
+        )
+        logger.info(
+            "Batch | time %.1fs | %s tokens | %.1f tokens/s",
+            batch_seconds, f"{batch_tokens:,}", tokens_per_second,
+        )
 
     sampler = training_client.save_weights_for_sampler(
         name="final", ttl_seconds=CHECKPOINT_TTL_SECONDS
@@ -193,9 +189,9 @@ def main() -> None:
         json.dumps(run_info, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    print(f"Training finished in {time.time() - train_start:.1f}s")
-    print(f"Sampler weights: {sampler.path}")
-    print(f"Run info: {OUTPUT_DIR / 'run_info.json'}")
+    logger.info("Training finished in %.1fs", time.time() - train_start)
+    logger.info("Sampler weights: %s", sampler.path)
+    logger.info("Run info: %s", OUTPUT_DIR / "run_info.json")
     swanlab.finish()
 
 
