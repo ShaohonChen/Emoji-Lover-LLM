@@ -29,8 +29,7 @@ MODEL_NAME = "Qwen/Qwen4-35B-A3B"
 EPOCHS = 1
 LEARNING_RATE = 1e-4
 LORA_RANK = 32
-MAX_BATCH_TOKENS = 40960
-MAX_EXAMPLE_TOKENS = 28000  # two longer examples made PyTRIO events fail
+BATCH_SIZE = 32
 SEED = 42
 CHECKPOINT_TTL_SECONDS = 24 * 60 * 60
 REASONING_EFFORT = "high"
@@ -75,22 +74,9 @@ def process_example(example: dict, tokenizer) -> pytrio.Datum:
 
 
 def make_batches(data: list[pytrio.Datum]):
-    """Pack all examples into batches that are as full as possible."""
-    total_tokens = sum(len(item.model_input) for item in data)
-    n_batches = math.ceil(total_tokens / MAX_BATCH_TOKENS)
-    batches = [[] for _ in range(n_batches)]
-    batch_tokens = [0] * n_batches
-
-    # Longest first; always add to the currently lightest batch.
-    for item in sorted(data, key=lambda x: len(x.model_input), reverse=True):
-        i = min(range(n_batches), key=lambda i: batch_tokens[i])
-        batches[i].append(item)
-        batch_tokens[i] += len(item.model_input)
-
-    if max(batch_tokens) > MAX_BATCH_TOKENS:
-        raise ValueError("MAX_BATCH_TOKENS is too small for this dataset")
-    random.Random(SEED).shuffle(batches)
-    return batches
+    """Shuffle the examples and split them into fixed-size batches."""
+    random.Random(SEED).shuffle(data)
+    return [data[i:i + BATCH_SIZE] for i in range(0, len(data), BATCH_SIZE)]
 
 
 def main() -> None:
@@ -110,13 +96,8 @@ def main() -> None:
     )
     tokenizer = training_client.get_tokenizer()
 
-    data = []
-    for example in dataset:
-        datum = process_example(example, tokenizer)
-        if len(datum.model_input) + 1 > MAX_EXAMPLE_TOKENS:
-            continue
-        data.append(datum)
-    print(f"Using {len(data)} / {len(dataset)} examples")
+    data = [process_example(example, tokenizer) for example in dataset]
+    print(f"Using {len(data)} examples")
 
     batches = make_batches(data)
     total_steps = EPOCHS * len(batches)
@@ -127,7 +108,7 @@ def main() -> None:
         "model": MODEL_NAME,
         "epochs": EPOCHS,
         "learning_rate": LEARNING_RATE,
-        "max_batch_tokens": MAX_BATCH_TOKENS,
+        "batch_size": BATCH_SIZE,
     }
     log_path = OUTPUT_DIR / "training_log.jsonl"
     train_start = time.time()

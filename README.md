@@ -25,7 +25,7 @@ python scripts/train.py
 python scripts/emoji_chat_demo.py
 ```
 
-Training uses PyTRIO and incurs usage costs. The default run is one epoch (48 steps); the script downloads the dataset from Hugging Face into the local cache and writes the loss log and `run_info.json` to `outputs/qwen4_emoji_sft/`.
+Training uses PyTRIO and incurs usage costs. The default run is one epoch (16 steps); the script downloads the dataset from Hugging Face into the local cache and writes the loss log and `run_info.json` to `outputs/qwen4_emoji_sft/`.
 
 `scripts/emoji_chat_demo.py` reads the sampler path from `outputs/qwen4_emoji_sft/run_info.json` by default:
 
@@ -76,11 +76,11 @@ The dataset is licensed under ODC-BY 1.0; see [NOTICE.md](NOTICE.md) for sources
 - Uses Qwen4's native tokenizer and puts the separate `reasoning_content` inside the assistant's `<think>...</think>` block;
 - Uses `reasoning_effort="high"`; reasoning is included as context but has loss weight 0. The loss is computed only on the final answer after `</think>` and `<|im_end|>`;
 - Uses LoRA rank 32, seed 42, peak learning rate 1e-4, and cosine decay;
-- Skips 2 examples above 28,000 tokens, leaving 498 training examples, and balances them across 48 batches under a 40,960-token budget (each batch gets 40,018–40,348 tokens);
-- Runs 48 steps by default (one epoch) and saves the final inference sampler weights;
+- Shuffles all 500 examples and uses fixed 32-example batches (the last batch has 20 examples), making 16 batches per epoch;
+- Runs 16 steps by default (one epoch) and saves the final inference sampler weights;
 - Prints `batch_seconds`, `batch_tokens`, and `tokens_per_second` for every step in the terminal and in `training_log.jsonl`.
 
-Early experiments showed that random 32-example batches and a 30,734-token example made PyTRIO training events fail, so the script uses a conservative token budget. The main settings (`EPOCHS`, `LEARNING_RATE`, `MAX_BATCH_TOKENS`, etc.) are plain constants at the top of the script. Training results, loss, and limitations are recorded in [docs/TRAINING.md](docs/TRAINING.md): a single epoch produced some emoji-style transfer, but it is not consistent yet; some technical answers still do not use emoji.
+The main settings (`EPOCHS`, `LEARNING_RATE`, `BATCH_SIZE`, etc.) are plain constants at the top of the script. Training results, loss, and limitations are recorded in [docs/TRAINING.md](docs/TRAINING.md): a single epoch produced some emoji-style transfer, but it is not consistent yet; some technical answers still do not use emoji.
 
 ## Repository layout
 

@@ -25,7 +25,7 @@ python scripts/train.py
 python scripts/emoji_chat_demo.py
 ```
 
-训练会调用 PyTRIO 并产生费用。默认训练一个 epoch（48 步）；脚本会把数据集从 Hugging Face 下载到本地缓存，并在 `outputs/qwen4_emoji_sft/` 写入训练日志和 `run_info.json`。
+训练会调用 PyTRIO 并产生费用。默认训练一个 epoch（16 步）；脚本会把数据集从 Hugging Face 下载到本地缓存，并在 `outputs/qwen4_emoji_sft/` 写入训练日志和 `run_info.json`。
 
 `scripts/emoji_chat_demo.py` 默认读取 `outputs/qwen4_emoji_sft/run_info.json` 中的 sampler 路径：
 
@@ -76,11 +76,11 @@ ds = load_dataset("ShaohonChen/Qwen4-Emoji-Lover-500", "sft_emoji", split="train
 - 用 Qwen4 原生 tokenizer 渲染对话，把单独的 `reasoning_content` 放入 assistant 的 `<think>...</think>` 块；
 - 固定 `reasoning_effort="high"`；reasoning 只作为上下文，loss 权重为 0，只对 `</think>` 之后的最终回答和 `<|im_end|>` 计算 loss；
 - 使用 LoRA rank 32、seed 42、peak learning rate 1e-4 和 cosine decay；
-- 跳过 2 条超过 28,000 tokens 的超长样本后，把 498 条数据均衡分配到 48 个 batch，每个 batch 的 token 数都控制在 40,960 的预算内（实际为 40,018–40,348 tokens）；
-- 默认训练 48 步（1 个 epoch），最后保存推理用 sampler 权重；
+- 打乱全部 500 条数据，使用固定 32 条的 batch（最后一个 batch 有 20 条），每个 epoch 共 16 个 batch；
+- 默认训练 16 步（1 个 epoch），最后保存推理用 sampler 权重；
 - 每个 step 在终端和 `training_log.jsonl` 中输出 `batch_seconds`、`batch_tokens` 和 `tokens_per_second`。
 
-早期实验发现，32 条随机批次和 30,734-token 的超长样本会让 PyTRIO training event 失败，因此脚本使用保守的 token 预算。主要设置（`EPOCHS`、`LEARNING_RATE`、`MAX_BATCH_TOKENS` 等）都是脚本顶部的普通常量。训练结果、loss 和限制见 [docs/TRAINING.md](docs/TRAINING.md)：单 epoch 已出现 Emoji 风格迁移，但还不稳定，部分技术类回复仍不使用 Emoji。
+主要设置（`EPOCHS`、`LEARNING_RATE`、`BATCH_SIZE` 等）都是脚本顶部的普通常量。训练结果、loss 和限制见 [docs/TRAINING.md](docs/TRAINING.md)：单 epoch 已出现 Emoji 风格迁移，但还不稳定，部分技术类回复仍不使用 Emoji。
 
 ## 仓库结构
 

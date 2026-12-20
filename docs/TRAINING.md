@@ -2,19 +2,18 @@
 
 This page records the experiment behind the code in [`scripts/train.py`](../scripts/train.py).
 
-> The recorded run used an earlier batching rule with a 16-example cap (65
-> batches) and supervised the full assistant turn, followed by an exploratory
-> answer-only continuation. The current script balances the 498 examples into
-> 48 nearly full batches under the same 40,960-token budget (40,018–40,348
-> tokens per batch), defaults to 48 steps, and supervises only the final answer
-> after `</think>` (reasoning has loss weight 0). The results below are from
-> the recorded run.
+> The recorded run used an earlier batching rule (65 batches) and supervised
+> the full assistant turn, followed by an exploratory answer-only continuation.
+> The current simplified script uses all 500 examples, fixed 32-example batches
+> (16 batches per epoch, 16 steps), and supervises only the final answer after
+> `</think>` (reasoning has loss weight 0). The results below are from the
+> recorded run.
 
 ## Data
 
 - Dataset: [`ShaohonChen/Qwen4-Emoji-Lover-500`](https://huggingface.co/datasets/ShaohonChen/Qwen4-Emoji-Lover-500), config `sft_emoji`.
 - The original 500 rows are single-turn chats. `reasoning_content` is stored separately from `messages`.
-- Two very long examples were skipped: 30,734 tokens (`val500_0213`) and 28,210 tokens (`val500_0162`). The first repeatedly made a PyTRIO training event fail; the second was skipped as a safety margin. 498 examples remain; the recorded run formed 65 batches, while the current balancing script forms 48.
+- The recorded run skipped two very long examples: 30,734 tokens (`val500_0213`) and 28,210 tokens (`val500_0162`). The current simplified script uses all 500 examples.
 
 ## Training setup for the recorded run
 
@@ -23,7 +22,7 @@ This page records the experiment behind the code in [`scripts/train.py`](../scri
 - Thinking mode: `reasoning_effort="high"`, `preserve_thinking=True`
 - LoRA rank: 32; seed: 42
 - Peak learning rate: 1e-4, with a cosine decay
-- Old batching rule: at most 16 examples and 40,960 input tokens
+- Recorded batching rule: at most 16 examples and 40,960 input tokens
 - One pass: 65 steps over 498 examples
 
 The script puts the separate `reasoning_content` into the assistant message.
@@ -34,8 +33,9 @@ assistant turn; a later answer-only continuation was its final training stage.
 
 Earlier experiments changed a few details from the previous Qwen3.8-27B setup:
 
-- Random 32-example batches and 256 steps caused PyTRIO training-event failures,
-  so training uses token-bounded batches and a shorter run.
+- The recorded run used a token-bounded batching rule and a shorter run after an
+  early trial failed at a much larger configuration. The current tutorial
+  script uses fixed-size example batches.
 - The old random `reasoning_effort` values included `medium`, which Qwen4 does
   not accept. The data was generated with the default `high` effort.
 - Tokenization is done with Qwen4's chat template directly, rather than by
