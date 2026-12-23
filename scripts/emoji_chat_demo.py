@@ -1,17 +1,15 @@
-"""Interactive streaming chat demo for the Qwen4 Emoji Lover SFT adapter.
+"""Interactive streaming chat demo for an Emoji Lover SFT sampler.
 
-The model is served through PyTRIO's OpenAI-compatible endpoint. The default
-model is read from outputs/qwen4_emoji_sft/run_info.json (the sampler weights
-saved by scripts/train.py). You can override it with --model.
+The model is served through PyTRIO's OpenAI-compatible endpoint. Pass the
+sampler path printed at the end of training with --model.
 
 Run:
-    .venv/bin/python scripts/emoji_chat_demo.py
-    .venv/bin/python scripts/emoji_chat_demo.py --show_reasoning
+    .venv/bin/python scripts/emoji_chat_demo.py --model trio://...
+    .venv/bin/python scripts/emoji_chat_demo.py --model trio://... --show_reasoning
     .venv/bin/python scripts/emoji_chat_demo.py --model trio://...
 """
 
 import argparse
-import json
 import os
 import tomllib
 from pathlib import Path
@@ -19,8 +17,6 @@ from pathlib import Path
 from openai import OpenAI
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RUN_INFO = ROOT / "outputs/qwen4_emoji_sft/run_info.json"
 BASE_URL = os.getenv("PYTRIO_BASE_URL", "https://pytrio.com/api/openai/v1")
 
 
@@ -40,15 +36,6 @@ def get_api_key() -> str:
     )
 
 
-def get_default_model() -> str:
-    if not DEFAULT_RUN_INFO.exists():
-        raise SystemExit(f"Training run info not found: {DEFAULT_RUN_INFO}")
-    sampler_path = json.loads(DEFAULT_RUN_INFO.read_text()).get("sampler_path")
-    if not sampler_path:
-        raise SystemExit("No sampler_path in run_info.json. Finish training first.")
-    return sampler_path
-
-
 def stream_reply(client: OpenAI, model: str, user_text: str, args) -> None:
     stream = client.chat.completions.create(
         model=model,
@@ -61,7 +48,7 @@ def stream_reply(client: OpenAI, model: str, user_text: str, args) -> None:
 
     reasoning_shown = False
     answer_started = False
-    print("Qwen4: ", end="", flush=True)
+    print("Assistant: ", end="", flush=True)
 
     for chunk in stream:
         if not chunk.choices:
@@ -84,14 +71,14 @@ def stream_reply(client: OpenAI, model: str, user_text: str, args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default=None, help="Sampler path or base model ID")
+    parser.add_argument("--model", required=True, help="Sampler path or base model ID")
     parser.add_argument("--show_reasoning", action="store_true")
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top_p", type=float, default=0.9)
     parser.add_argument("--max_tokens", type=int, default=8192)
     args = parser.parse_args()
 
-    model = args.model or get_default_model()
+    model = args.model
     client = OpenAI(base_url=BASE_URL, api_key=get_api_key())
 
     print(f"PyTRIO streaming demo | model: {model}")
